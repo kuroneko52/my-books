@@ -15,9 +15,11 @@ The application stores free-form post text and UTC timestamps. The public timeli
 
 ## Requirements
 
-- Node.js 20 or newer
+- Node.js 24.x LTS (use the latest security-patched 24.x release)
 - A Cloudflare account with Workers, D1, and Cloudflare Access available
 - A D1 database created in your account
+
+The Node major version is pinned in `.nvmrc` and constrained in `package.json`. Keep Node on the latest security release within the 24.x line; do not use an end-of-life Node version.
 
 ## Configure your own deployment
 
@@ -26,10 +28,15 @@ The application stores free-form post text and UTC timestamps. The public timeli
    ```sh
    git clone https://github.com/kuroneko52/my-books.git
    cd my-books
+   nvm install
+   nvm use
+   node --version
    npm install
    ```
 
-2. Edit `wrangler.jsonc`: replace `REPLACE_WITH_YOUR_D1_DATABASE_ID` with the database ID from your Cloudflare account. The database name can be changed to match your own instance.
+   Confirm that `node --version` reports a maintained 24.x release. If you use another Node version manager, select the latest security-patched Node 24.x release.
+
+2. Edit `wrangler.jsonc`: replace `REPLACE_WITH_YOUR_D1_DATABASE_ID` with the database ID from your Cloudflare account. The database name can be changed to match your own instance. Set the Worker name to your preferred deployment name if desired.
 
 3. Apply the schema to your remote D1 database:
 
@@ -39,16 +46,16 @@ The application stores free-form post text and UTC timestamps. The public timeli
 
    If you changed `database_name`, use that name instead.
 
-4. Deploy the Worker:
+4. Authenticate with Cloudflare and deploy the Worker:
 
    ```sh
    npx wrangler login
    npm run deploy
    ```
 
-   You can use the generated `*.workers.dev` address for initial testing. Add a custom domain later if desired.
+   Wrangler bundles the Worker and publishes it to your Cloudflare account. You can use the generated `*.workers.dev` address for initial testing. Add a custom domain later if desired.
 
-5. Configure Cloudflare Access for the deployment. Create an Access self-hosted application covering `/admin*` on the hostname, and add an allow policy for your identity. Protecting `/admin*` covers the admin page and every write endpoint (`/admin/api/...`); the public `/` timeline and `/api/posts` remain readable without login. Copy the Access application's AUD tag and your Access team domain (for example, `team-name.cloudflareaccess.com`).
+5. Configure Cloudflare Access for the deployment. Create an Access self-hosted application covering `/admin*` on the hostname, and add an allow policy for your identity. Protecting `/admin*` covers the admin page and every write endpoint (`/admin/api/...`); the public `/` timeline and `/api/posts` remain readable without login.
 
 6. Set the Worker secrets:
 
