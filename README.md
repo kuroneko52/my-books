@@ -41,7 +41,7 @@ Node.jsのメジャーバージョンは`.nvmrc`と`package.json`で固定して
 3. リモートのD1データベースへスキーマを適用します。
 
    ```sh
-   npx wrangler d1 migrations apply kuroneko-books-db --remote
+   npx wrangler d1 migrations apply YOUR_DB_NAME --remote
    ```
 
    `database_name`を変更した場合は、その名前を使用してください。
@@ -80,7 +80,7 @@ Node.jsのメジャーバージョンは`.nvmrc`と`package.json`で固定して
 ローカルのD1データベースへスキーマを適用し、開発サーバーを起動します。
 
 ```sh
-npx wrangler d1 migrations apply kuroneko-books-db --local
+npx wrangler d1 migrations apply YOUR_DB_NAME --local
 npm run dev
 ```
 
