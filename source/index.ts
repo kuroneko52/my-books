@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type MiddlewareHandler } from 'hono';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 
 type Bindings = {
@@ -70,7 +70,7 @@ function page(title: string, isAdmin = false): string {
         }).join('');
         const date = new Date(post.created_at);
         const actions = isAdmin ? '<div class="post-actions"><button data-edit="' + escape(post.id) + '">編集</button><button data-delete="' + escape(post.id) + '">削除</button></div>' : '';
-        return '<article class="post" data-id="' + escape(post.id) + '"><time datetime="' + escape(post.created_at) + '">' + escape(new Intl.DateTimeFormat('ja-JP',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Tokyo'}).format(date)) + '</time><p class="post-body">' + escape(post.body) + '</p>' + (links ? '<div class="links">' + links + '</div>' : '') + actions + '</article>';
+        return '<article class="post" data-id="' + escape(post.id) + '"><time datetime="' + escape(post.created_at) + '">' + escape(new Intl.DateTimeFormat('ja-JP',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Tokyo'}).format(date)) + '</time><div class="post-body">' + escape(post.body) + '</div><div class="links">' + links + '</div>' + actions + '</article>';
       };
       async function load() {
         const query = search.value.trim();
@@ -115,7 +115,7 @@ function page(title: string, isAdmin = false): string {
 </html>`;
 }
 
-async function requireAccess(c: Parameters<Parameters<typeof app.use>[1]>[0], next: () => Promise<void>) {
+const requireAccess: MiddlewareHandler<{ Bindings: Bindings }> = async (c, next) => {
   const teamDomain = c.env.CF_ACCESS_TEAM_DOMAIN;
   const audience = c.env.CF_ACCESS_AUD;
   const token = c.req.header('cf-access-jwt-assertion');
@@ -128,7 +128,7 @@ async function requireAccess(c: Parameters<Parameters<typeof app.use>[1]>[0], ne
   } catch {
     return c.text('Unauthorized', 401);
   }
-}
+};
 
 app.get('/', (c) => c.html(page('kuroneko-books')));
 app.get('/admin', requireAccess, (c) => c.html(page('kuroneko-books — 管理', true)));
