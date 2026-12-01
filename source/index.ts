@@ -40,13 +40,16 @@ function page(title: string, isAdmin = false): string {
     :root{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color-scheme:light dark}*{box-sizing:border-box}
     body{max-width:760px;margin:0 auto;padding:24px 16px 40px;line-height:1.6}header{border-bottom:1px solid #8885;margin-bottom:20px}
     h1{font-size:1.5rem}.toolbar{display:flex;gap:8px;margin:16px 0}.toolbar input{flex:1;min-width:0}
-    input,textarea,button{font:inherit;padding:9px 11px;border:1px solid #8888;border-radius:8px}button{cursor:pointer}
+    input,textarea,button{font:inherit;padding:9px 11px;border:1px solid #8888;border-radius:8px}button{cursor:pointer}button:disabled{cursor:wait;opacity:.65}
     #timeline{display:flex;flex-direction:column;gap:14px}.post{border:1px solid #8885;border-radius:10px;padding:14px;overflow-wrap:anywhere}
     .post time{font-size:.85rem;opacity:.7}.post-body{white-space:pre-wrap;margin:8px 0}.links{display:flex;flex-direction:column;gap:8px;margin-top:10px}
     .link-card{display:block;border:1px solid #8885;border-radius:8px;padding:10px;text-decoration:none}.link-card:hover{background:#8881}
     .post-actions{display:flex;gap:8px;justify-content:flex-end}.post-actions button{font-size:.9rem}.empty{opacity:.7;text-align:center;padding:32px}
     #post-form{position:sticky;bottom:0;background:Canvas;padding:14px 0 0;margin-top:20px;border-top:1px solid #8885}
     textarea{display:block;width:100%;min-height:110px;resize:vertical;margin:8px 0}.form-actions{display:flex;justify-content:space-between;align-items:center}
+    .post-edit-form{margin:14px 0}.post-edit-form label{display:block;font-weight:600}.post-edit-form textarea{min-height:320px;line-height:1.6}
+    .post-edit-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.post-edit-status{margin-right:auto;opacity:.8}
+    @media(max-width:480px){.post-edit-form textarea{min-height:240px}}
     @media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
   </style>
 </head>
@@ -72,13 +75,13 @@ function page(title: string, isAdmin = false): string {
         const actions = isAdmin ? '<div class="post-actions"><button data-edit="' + escape(post.id) + '">編集</button><button data-delete="' + escape(post.id) + '">削除</button></div>' : '';
         return '<article class="post" data-id="' + escape(post.id) + '"><time datetime="' + escape(post.created_at) + '">' + escape(new Intl.DateTimeFormat('ja-JP',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Tokyo'}).format(date)) + '</time><div class="post-body">' + escape(post.body) + '</div><div class="links">' + links + '</div>' + actions + '</article>';
       };
-      async function load() {
+      async function load(scrollToLatest = true) {
         const query = search.value.trim();
         const response = await fetch('/api/posts' + (query ? '?q=' + encodeURIComponent(query) : ''));
         if (!response.ok) { timeline.innerHTML = '<p class="empty">投稿を読み込めませんでした。</p>'; return; }
         const posts = await response.json();
         timeline.innerHTML = posts.length ? posts.map(renderPost).join('') : '<p class="empty">投稿はありません。</p>';
-        if (!query) window.scrollTo(0, document.body.scrollHeight);
+        if (!query && scrollToLatest) window.scrollTo(0, document.body.scrollHeight);
       }
       let timer;
       search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 200); });
@@ -95,12 +98,67 @@ function page(title: string, isAdmin = false): string {
         });
         timeline.addEventListener('click', async (event) => {
           const button = event.target.closest('button'); if (!button) return;
-          const article = button.closest('.post'); const id = article.dataset.id;
+          const article = button.closest('.post'); if (!article) return;
+          const id = article.dataset.id;
           if (button.dataset.edit) {
-            const nextBody = prompt('投稿を編集', article.querySelector('.post-body').textContent);
-            if (nextBody === null) return;
-            const response = await fetch('/admin/api/posts/' + encodeURIComponent(id), {method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({body:nextBody})});
-            if (!response.ok) alert('編集できませんでした'); else await load();
+            const postBody = article.querySelector('.post-body');
+            const links = article.querySelector('.links');
+            const actions = article.querySelector('.post-actions');
+            if (!postBody || !links || !actions || article.querySelector('.post-edit-form')) return;
+
+            const editor = document.createElement('form');
+            editor.className = 'post-edit-form';
+            editor.innerHTML = '<label>投稿本文<textarea maxlength="' + ${MAX_POST_LENGTH} + '" required></textarea></label><div class="post-edit-actions"><small class="post-edit-status" aria-live="polite"></small><button type="submit">保存</button><button type="button" data-cancel>キャンセル</button></div>';
+            const editTextarea = editor.querySelector('textarea');
+            editTextarea.value = postBody.textContent;
+            postBody.hidden = true;
+            links.hidden = true;
+            actions.hidden = true;
+            article.insertBefore(editor, actions);
+            editTextarea.focus();
+            editTextarea.setSelectionRange(editTextarea.value.length, editTextarea.value.length);
+
+            editor.addEventListener('keydown', (keyEvent) => {
+              if (keyEvent.key === 'Escape') {
+                keyEvent.preventDefault();
+                editor.querySelector('[data-cancel]').click();
+              } else if (keyEvent.key === 'Enter' && (keyEvent.ctrlKey || keyEvent.metaKey)) {
+                keyEvent.preventDefault();
+                editor.requestSubmit();
+              }
+            });
+            editor.addEventListener('click', (clickEvent) => {
+              if (!clickEvent.target.closest('[data-cancel]')) return;
+              editor.remove();
+              postBody.hidden = false;
+              links.hidden = false;
+              actions.hidden = false;
+              button.focus();
+            });
+            editor.addEventListener('submit', async (submitEvent) => {
+              submitEvent.preventDefault();
+              const editStatus = editor.querySelector('.post-edit-status');
+              const editorButtons = [...editor.querySelectorAll('button')];
+              editStatus.textContent = '保存中…';
+              editorButtons.forEach((editorButton) => { editorButton.disabled = true; });
+              let response;
+              try {
+                response = await fetch('/admin/api/posts/' + encodeURIComponent(id), {method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({body:editTextarea.value})});
+              } catch {
+                editStatus.textContent = '保存に失敗しました。通信状況を確認してください。';
+                editorButtons.forEach((editorButton) => { editorButton.disabled = false; });
+                return;
+              }
+              if (!response.ok) {
+                editStatus.textContent = '保存できませんでした。本文が空でないか、文字数をご確認ください。';
+                editorButtons.forEach((editorButton) => { editorButton.disabled = false; });
+                return;
+              }
+              await load(false).catch(() => {
+                editStatus.textContent = '保存しました。投稿一覧の更新に失敗しました。';
+              });
+            });
+            return;
           }
           if (button.dataset.delete && confirm('この投稿を削除しますか？')) {
             const response = await fetch('/admin/api/posts/' + encodeURIComponent(id), {method:'DELETE'});
