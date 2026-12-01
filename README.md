@@ -1,29 +1,29 @@
 # my-books
 
-A publicly deployable, self-hosted single-channel personal library application.
+公開可能で、自分で運用できる、単一チャンネル形式の個人図書記録アプリケーションです。
 
-`my-books` is the application repository. Each deployment is an independent library (for example, `kuroneko-books` or `alice-books`): visitors can read the timeline, while only the owner authenticated through Cloudflare Access can create, edit, or delete posts.
+`my-books` はアプリケーション本体のリポジトリです。各デプロイ先はそれぞれ独立した図書記録です（例：`kuroneko-books`、`alice-books`）。訪問者はタイムラインを閲覧できますが、投稿・編集・削除はCloudflare Accessで認証された所有者だけが行えます。
 
-## Stack
+## 使用技術
 
-- Cloudflare Workers for the application runtime
-- Hono for routing and HTML responses
-- Cloudflare D1 for posts
-- Cloudflare Access for protecting `/admin` and all write endpoints
+- アプリケーションの実行環境：Cloudflare Workers
+- ルーティングとHTML応答：Hono
+- 投稿の保存：Cloudflare D1
+- `/admin`および全ての書き込みエンドポイントの保護：Cloudflare Access
 
-The application stores free-form post text and UTC timestamps. The public timeline displays oldest-first, uses Japanese locale and `Asia/Tokyo`, and supports full-text substring search over post bodies. URLs in a post are rendered as safe clickable link cards; rich Open Graph metadata previews are not implemented yet.
+自由形式の投稿本文とUTCタイムスタンプを保存します。公開タイムラインは古い投稿から新しい投稿へ並び、日本語表示と`Asia/Tokyo`で時刻を表示します。また、投稿本文全体から部分一致検索できます。投稿内のURLは安全なクリック可能なリンクカードとして表示します。Open Graphなどによる詳細なプレビュー機能は、現時点では実装していません。
 
-## Requirements
+## 必要なもの
 
-- Node.js 24.x LTS (use the latest security-patched 24.x release)
-- A Cloudflare account with Workers, D1, and Cloudflare Access available
-- A D1 database created in your account
+- Node.js 24.x LTS（セキュリティ修正が適用された最新の24.xリリース）
+- Workers、D1、Cloudflare Accessを利用できるCloudflareアカウント
+- 自分のアカウントで作成したD1データベース
 
-The Node major version is pinned in `.nvmrc` and constrained in `package.json`. Keep Node on the latest security release within the 24.x line; do not use an end-of-life Node version.
+Node.jsのメジャーバージョンは`.nvmrc`と`package.json`で固定しています。24.x系のうちセキュリティ修正が適用された最新リリースを使用し、サポート終了したNode.jsは使用しないでください。
 
-## Configure your own deployment
+## 自分の環境へデプロイする
 
-1. Clone the repository and install dependencies:
+1. リポジトリをクローンして依存関係をインストールします。
 
    ```sh
    git clone https://github.com/kuroneko52/my-books.git
@@ -34,57 +34,64 @@ The Node major version is pinned in `.nvmrc` and constrained in `package.json`. 
    npm install
    ```
 
-   Confirm that `node --version` reports a maintained 24.x release. If you use another Node version manager, select the latest security-patched Node 24.x release.
+   `node --version`がサポート中の24.xリリースを示すことを確認してください。nvm以外のバージョン管理ツールを使う場合は、セキュリティ修正が適用された最新のNode.js 24.xを選択してください。
 
-2. Edit `wrangler.jsonc`: replace `REPLACE_WITH_YOUR_D1_DATABASE_ID` with the database ID from your Cloudflare account. The database name can be changed to match your own instance. Set the Worker name to your preferred deployment name if desired.
+2. `wrangler.jsonc`を編集します。`REPLACE_WITH_YOUR_D1_DATABASE_ID`を、Cloudflareアカウントで確認したデータベースIDへ置き換えてください。`database_name`は、自分のデプロイ先に合わせて変更できます。必要ならWorker名も変更できます。
 
-3. Apply the schema to your remote D1 database:
+3. リモートのD1データベースへスキーマを適用します。
 
    ```sh
    npx wrangler d1 migrations apply kuroneko-books-db --remote
    ```
 
-   If you changed `database_name`, use that name instead.
+   `database_name`を変更した場合は、その名前を使用してください。
 
-4. Authenticate with Cloudflare and deploy the Worker:
+4. Cloudflareへ認証し、Workerをデプロイします。
 
    ```sh
    npx wrangler login
    npm run deploy
    ```
 
-   Wrangler bundles the Worker and publishes it to your Cloudflare account. You can use the generated `*.workers.dev` address for initial testing. Add a custom domain later if desired.
+   WranglerがWorkerをビルドしてCloudflareアカウントへ公開します。最初は発行された`*.workers.dev`のアドレスで動作確認できます。必要になってから独自ドメインを設定できます。
 
-5. Configure Cloudflare Access for the deployment. Create an Access self-hosted application covering `/admin*` on the hostname, and add an allow policy for your identity. Protecting `/admin*` covers the admin page and every write endpoint (`/admin/api/...`); the public `/` timeline and `/api/posts` remain readable without login.
+5. デプロイ先のCloudflare Accessを設定します。
 
-6. Set the Worker secrets:
+   1. Cloudflare Zero Trustへ移動します。
+   2. `Access` → `Applications`でセルフホスト型アプリケーションを作成します。
+   3. 対象ドメインとパスに`/admin*`を指定します。
+   4. 自分のメールアドレスやIdentity Providerからのアクセスだけを許可するポリシーを追加します。
+
+   `/admin*`を保護すると、管理ページと全ての書き込みエンドポイント（`/admin/api/...`）が保護されます。公開タイムラインの`/`と検索APIの`/api/posts`はログインなしで閲覧できます。
+
+6. Workerへシークレットを設定します。
 
    ```sh
    npx wrangler secret put CF_ACCESS_TEAM_DOMAIN
    npx wrangler secret put CF_ACCESS_AUD
    ```
 
-   Enter the team domain and AUD tag when prompted. The Worker independently validates the Access JWT, so write operations remain protected even if a request reaches the Worker through a hostname or route not covered by the Access policy.
+   プロンプトに表示された入力要求へ、AccessチームドメインとApplicationのAUDタグを入力してください。Worker自体もAccess JWTを検証するため、ホスト名またはルート設定によってリクエストがダッシュボードのポリシーだけでなく、Workerへ直接届いた場合でも書き込み操作を保護できます。
 
-7. Visit `/` to read and search the timeline. Visit `/admin` after Access has been configured to post and manage entries.
+7. `/`へアクセスしてタイムラインを閲覧・検索します。Cloudflare Accessの設定後、`/admin`へアクセスすると投稿・編集・削除ができます。
 
-## Local development
+## ローカル開発
 
-Use a local D1 database and apply migrations locally:
+ローカルのD1データベースへスキーマを適用し、開発サーバーを起動します。
 
 ```sh
 npx wrangler d1 migrations apply kuroneko-books-db --local
 npm run dev
 ```
 
-The admin routes intentionally require a valid Cloudflare Access JWT. For local UI work, use a test-only local configuration or add a development-only auth bypass; never deploy such a bypass.
+管理ルートには有効なCloudflare Access JWTが必要です。ローカルUIを試す場合はテスト専用の設定を使い、本番へ認証を迂回する設定を絶対にデプロイしないでください。
 
-## Data portability
+## データの持ち出し
 
-The repository contains application code and schema, not personal posts or credentials. Posts live in each operator's D1 database. Before production use, export and restore tooling should be added so a deployment can move its records to another provider; portable JSON export/import is planned but not included in this initial scaffold.
+リポジトリに個人の投稿や認証情報は含めません。投稿は各運用者自身のD1データベースに保存されます。本番運用に備えるため、データを別の環境へ移行できるエクスポート・インポート機能を基本機能として追加する予定です。初期スケルトンには、移植可能なJSON形式のエクスポート・インポートは含まれていません。
 
-## Current limitations
+## 現在の制限
 
-- Basic URL cards only; no external metadata fetching or image previews.
-- The first version returns up to 500 posts per request; pagination is a future improvement.
-- There is no in-app account system. Cloudflare Access owns the admin identity and policy.
+- 詳細なプレビューではなく、基本的なURLカードのみです。外部メタデータや画像プレビューは未実装です。
+- 初期版では1回の一覧取得につき最大500件までです。ページネーションは今後追加します。
+- アプリ内のアカウント管理機能はありません。管理者の識別とポリシーはCloudflare Accessが担当します。
