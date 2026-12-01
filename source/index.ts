@@ -7,20 +7,114 @@ type Bindings = {
   CF_ACCESS_AUD?: string;
 };
 
-type Post = {
-  id: string;
-  body: string;
-  created_at: string;
-  updated_at: string;
-};
+type Post = { id: string; body: string; created_at: string; updated_at: string };
+type Preview = { url: string; title: string; description: string; image: string | null; siteName: string };
 
 const app = new Hono<{ Bindings: Bindings }>();
 const MAX_POST_LENGTH = 20_000;
+const MAX_PREVIEW_BYTES = 512_000;
+const PREVIEW_TTL_MS = 15 * 60 * 1000;
+const previewCache = new Map<string, { expiresAt: number; value: Preview | null }>();
+const previewHosts = new Set([
+  'amzn.asia', 'amzn.to', 'a.co', 'amazon.co.jp', 'www.amazon.co.jp', 'amazon.com', 'www.amazon.com',
+  'github.com', 'www.github.com', 'm.media-amazon.com', 'images-na.ssl-images-amazon.com',
+  'github.githubassets.com', 'opengraph.githubassets.com',
+]);
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[character]!);
+}
+
+function decodeHtml(value: string): string {
+  return value.replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|#39);/gi, (entity, code: string) => {
+    if (code[0] === '#') {
+      const number = code[1]?.toLowerCase() === 'x' ? Number.parseInt(code.slice(2), 16) : Number.parseInt(code.slice(1), 10);
+      return Number.isFinite(number) ? String.fromCodePoint(number) : entity;
+    }
+    return ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", '#39': "'" } as Record<string, string>)[code.toLowerCase()] ?? entity;
+  });
+}
+
+function safePreviewUrl(value: string, base?: string): URL | null {
+  try {
+    const url = new URL(value, base);
+    if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return null;
+    if (!previewHosts.has(url.hostname.toLowerCase())) return null;
+    url.hash = '';
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+async function readLimited(response: Response, maxBytes: number): Promise<string | null> {
+  const contentLength = Number(response.headers.get('content-length'));
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) return null;
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return new TextDecoder().decode(bytes);
+}
+
+function extractPreview(html: string, finalUrl: URL): Preview {
+  const meta: Record<string, string> = {};
+  for (const tag of html.match(/<meta\b[^>]*>/gi) ?? []) {
+    const attrs: Record<string, string> = {};
+    for (const match of tag.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
+      attrs[match[1].toLowerCase()] = decodeHtml(match[2] ?? match[3] ?? match[4] ?? '');
+    }
+    const key = (attrs.property ?? attrs.name ?? '').toLowerCase();
+    if (key && attrs.content) meta[key] = attrs.content;
+  }
+  const titleTag = html.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i)?.[1]?.replace(/<[^>]*>/g, '').trim();
+  const rawImage = meta['og:image'] ?? meta['og:image:secure_url'] ?? meta['twitter:image'];
+  const imageUrl = rawImage ? safePreviewUrl(rawImage, finalUrl.href) : null;
+  return {
+    url: finalUrl.href,
+    title: (meta['og:title'] ?? meta['twitter:title'] ?? titleTag ?? finalUrl.hostname).slice(0, 300),
+    description: (meta['og:description'] ?? meta['twitter:description'] ?? meta.description ?? '').slice(0, 600),
+    image: imageUrl?.href ?? null,
+    siteName: (meta['og:site_name'] ?? finalUrl.hostname).slice(0, 120),
+  };
+}
+
+async function fetchPreview(input: URL): Promise<Preview | null> {
+  let current = input;
+  for (let redirects = 0; redirects <= 4; redirects++) {
+    const response = await fetch(current, {
+      headers: { accept: 'text/html,application/xhtml+xml', 'user-agent': 'my-books-link-preview/1.0' },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(5000),
+    });
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get('location');
+      if (!location || redirects === 4) return null;
+      const next = safePreviewUrl(location, current.href);
+      if (!next) return null;
+      current = next;
+      continue;
+    }
+    if (!response.ok || !response.headers.get('content-type')?.toLowerCase().includes('text/html')) return null;
+    const html = await readLimited(response, MAX_PREVIEW_BYTES);
+    return html === null ? null : extractPreview(html, current);
+  }
+  return null;
 }
 
 function page(title: string, isAdmin = false): string {
@@ -43,13 +137,14 @@ function page(title: string, isAdmin = false): string {
     input,textarea,button{font:inherit;padding:9px 11px;border:1px solid #8888;border-radius:8px}button{cursor:pointer}button:disabled{cursor:wait;opacity:.65}
     #timeline{display:flex;flex-direction:column;gap:14px}.post{border:1px solid #8885;border-radius:10px;padding:14px;overflow-wrap:anywhere}
     .post time{font-size:.85rem;opacity:.7}.post-body{white-space:pre-wrap;margin:8px 0}.links{display:flex;flex-direction:column;gap:8px;margin-top:10px}
-    .link-card{display:block;border:1px solid #8885;border-radius:8px;padding:10px;text-decoration:none}.link-card:hover{background:#8881}
+    .link-card{display:flex;gap:12px;align-items:flex-start;border:1px solid #8885;border-radius:8px;padding:10px;text-decoration:none;min-height:60px}.link-card:hover{background:#8881}
+    .link-card img{width:80px;height:80px;object-fit:cover;border-radius:5px;flex:none}.link-card-copy{min-width:0}.link-card-title{font-weight:700;display:block}.link-card-description{display:block;font-size:.92rem;opacity:.85;margin-top:4px;white-space:pre-wrap}.link-card-site{font-size:.8rem;opacity:.65}
     .post-actions{display:flex;gap:8px;justify-content:flex-end}.post-actions button{font-size:.9rem}.empty{opacity:.7;text-align:center;padding:32px}
     #post-form{position:sticky;bottom:0;background:Canvas;padding:14px 0 0;margin-top:20px;border-top:1px solid #8885}
     textarea{display:block;width:100%;min-height:110px;resize:vertical;margin:8px 0}.form-actions{display:flex;justify-content:space-between;align-items:center}
     .post-edit-form{margin:14px 0}.post-edit-form label{display:block;font-weight:600}.post-edit-form textarea{min-height:320px;line-height:1.6}
     .post-edit-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.post-edit-status{margin-right:auto;opacity:.8}
-    @media(max-width:480px){.post-edit-form textarea{min-height:240px}}
+    @media(max-width:480px){.post-edit-form textarea{min-height:240px}.link-card img{width:64px;height:64px}}
     @media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
   </style>
 </head>
@@ -66,21 +161,63 @@ function page(title: string, isAdmin = false): string {
       const escape = (value) => value.replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
       const urlsIn = (body) => [...new Set(body.match(/https?:\\/\\/[^\\s<>"']+/g) || [])];
       const renderPost = (post) => {
-        const links = urlsIn(post.body).map((url) => {
+        const urls = urlsIn(post.body);
+        const visibleBody = post.body.replace(/https?:\\/\\/[^\\s<>"']+/g, '').replace(/[ \\t]+\\n/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
+        const bodyHtml = visibleBody ? '<div class="post-body">' + escape(visibleBody) + '</div>' : '<div class="post-body" hidden></div>';
+        const links = urls.map((url) => {
           try { const parsed = new URL(url); if (!['http:', 'https:'].includes(parsed.protocol)) return ''; }
           catch { return ''; }
-          return '<a class="link-card" href="' + escape(url) + '" target="_blank" rel="noopener noreferrer">' + escape(url) + '</a>';
+          return '<a class="link-card" data-preview-url="' + escape(url) + '" href="' + escape(url) + '" target="_blank" rel="noopener noreferrer"><span class="link-card-copy"><span class="link-card-title">' + escape(new URL(url).hostname) + '</span></span></a>';
         }).join('');
         const date = new Date(post.created_at);
         const actions = isAdmin ? '<div class="post-actions"><button data-edit="' + escape(post.id) + '">編集</button><button data-delete="' + escape(post.id) + '">削除</button></div>' : '';
-        return '<article class="post" data-id="' + escape(post.id) + '"><time datetime="' + escape(post.created_at) + '">' + escape(new Intl.DateTimeFormat('ja-JP',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Tokyo'}).format(date)) + '</time><div class="post-body">' + escape(post.body) + '</div><div class="links">' + links + '</div>' + actions + '</article>';
+        return '<article class="post" data-id="' + escape(post.id) + '" data-body="' + escape(post.body) + '"><time datetime="' + escape(post.created_at) + '">' + escape(new Intl.DateTimeFormat('ja-JP',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Tokyo'}).format(date)) + '</time>' + bodyHtml + '<div class="links">' + links + '</div>' + actions + '</article>';
       };
+      async function loadPreviews() {
+        const cards = [...timeline.querySelectorAll('[data-preview-url]')];
+        const uniqueUrls = [...new Set(cards.map((card) => card.dataset.previewUrl))];
+        await Promise.all(uniqueUrls.map(async (url) => {
+          try {
+            const response = await fetch('/api/link-preview?url=' + encodeURIComponent(url));
+            if (!response.ok) return;
+            const preview = await response.json();
+            const card = [...timeline.querySelectorAll('[data-preview-url]')].find((item) => item.dataset.previewUrl === url);
+            if (!card) return;
+            const title = document.createElement('span');
+            title.className = 'link-card-title';
+            title.textContent = preview.title || preview.siteName;
+            const copy = document.createElement('span');
+            copy.className = 'link-card-copy';
+            copy.append(title);
+            if (preview.description) {
+              const description = document.createElement('span');
+              description.className = 'link-card-description';
+              description.textContent = preview.description;
+              copy.append(description);
+            }
+            const site = document.createElement('span');
+            site.className = 'link-card-site';
+            site.textContent = preview.siteName;
+            copy.append(site);
+            card.replaceChildren(copy);
+            if (preview.image) {
+              const image = document.createElement('img');
+              image.src = preview.image;
+              image.alt = '';
+              image.loading = 'lazy';
+              image.referrerPolicy = 'no-referrer';
+              card.prepend(image);
+            }
+          } catch { /* Leave the safe link card in place when metadata is unavailable. */ }
+        }));
+      }
       async function load(scrollToLatest = true) {
         const query = search.value.trim();
         const response = await fetch('/api/posts' + (query ? '?q=' + encodeURIComponent(query) : ''));
         if (!response.ok) { timeline.innerHTML = '<p class="empty">投稿を読み込めませんでした。</p>'; return; }
         const posts = await response.json();
         timeline.innerHTML = posts.length ? posts.map(renderPost).join('') : '<p class="empty">投稿はありません。</p>';
+        void loadPreviews();
         if (!query && scrollToLatest) window.scrollTo(0, document.body.scrollHeight);
       }
       let timer;
@@ -105,35 +242,24 @@ function page(title: string, isAdmin = false): string {
             const links = article.querySelector('.links');
             const actions = article.querySelector('.post-actions');
             if (!postBody || !links || !actions || article.querySelector('.post-edit-form')) return;
-
             const editor = document.createElement('form');
             editor.className = 'post-edit-form';
             editor.innerHTML = '<label>投稿本文<textarea maxlength="' + ${MAX_POST_LENGTH} + '" required></textarea></label><div class="post-edit-actions"><small class="post-edit-status" aria-live="polite"></small><button type="submit">保存</button><button type="button" data-cancel>キャンセル</button></div>';
             const editTextarea = editor.querySelector('textarea');
-            editTextarea.value = postBody.textContent;
+            editTextarea.value = article.dataset.body;
             postBody.hidden = true;
             links.hidden = true;
             actions.hidden = true;
             article.insertBefore(editor, actions);
             editTextarea.focus();
             editTextarea.setSelectionRange(editTextarea.value.length, editTextarea.value.length);
-
             editor.addEventListener('keydown', (keyEvent) => {
-              if (keyEvent.key === 'Escape') {
-                keyEvent.preventDefault();
-                editor.querySelector('[data-cancel]').click();
-              } else if (keyEvent.key === 'Enter' && (keyEvent.ctrlKey || keyEvent.metaKey)) {
-                keyEvent.preventDefault();
-                editor.requestSubmit();
-              }
+              if (keyEvent.key === 'Escape') { keyEvent.preventDefault(); editor.querySelector('[data-cancel]').click(); }
+              else if (keyEvent.key === 'Enter' && (keyEvent.ctrlKey || keyEvent.metaKey)) { keyEvent.preventDefault(); editor.requestSubmit(); }
             });
             editor.addEventListener('click', (clickEvent) => {
               if (!clickEvent.target.closest('[data-cancel]')) return;
-              editor.remove();
-              postBody.hidden = false;
-              links.hidden = false;
-              actions.hidden = false;
-              button.focus();
+              editor.remove(); postBody.hidden = false; links.hidden = false; actions.hidden = false; button.focus();
             });
             editor.addEventListener('submit', async (submitEvent) => {
               submitEvent.preventDefault();
@@ -154,9 +280,7 @@ function page(title: string, isAdmin = false): string {
                 editorButtons.forEach((editorButton) => { editorButton.disabled = false; });
                 return;
               }
-              await load(false).catch(() => {
-                editStatus.textContent = '保存しました。投稿一覧の更新に失敗しました。';
-              });
+              await load(false).catch(() => { editStatus.textContent = '保存しました。投稿一覧の更新に失敗しました。'; });
             });
             return;
           }
@@ -190,6 +314,22 @@ const requireAccess: MiddlewareHandler<{ Bindings: Bindings }> = async (c, next)
 
 app.get('/', (c) => c.html(page('kuroneko-books')));
 app.get('/admin', requireAccess, (c) => c.html(page('kuroneko-books — 管理', true)));
+app.get('/api/link-preview', async (c) => {
+  const input = c.req.query('url');
+  const url = input ? safePreviewUrl(input) : null;
+  if (!url) return c.json({ error: 'Unsupported URL' }, 400);
+  const key = url.href;
+  const cached = previewCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.value ? c.json(cached.value) : c.json({ error: 'Preview unavailable' }, 404);
+  try {
+    const preview = await fetchPreview(url);
+    previewCache.set(key, { value: preview, expiresAt: Date.now() + PREVIEW_TTL_MS });
+    if (previewCache.size > 200) previewCache.delete(previewCache.keys().next().value!);
+    return preview ? c.json(preview) : c.json({ error: 'Preview unavailable' }, 404);
+  } catch {
+    return c.json({ error: 'Preview unavailable' }, 404);
+  }
+});
 app.get('/api/posts', async (c) => {
   const query = c.req.query('q')?.trim();
   let result;
