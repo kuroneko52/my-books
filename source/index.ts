@@ -8,14 +8,128 @@ type Bindings = {
 };
 
 type Post = { id: string; body: string; created_at: string; updated_at: string };
+type LinkPreview = { url: string; title: string; description: string; image: string };
 
 const app = new Hono<{ Bindings: Bindings }>();
 const MAX_POST_LENGTH = 20_000;
+const MAX_PREVIEW_HTML_BYTES = 512 * 1024;
+const PREVIEW_TIMEOUT_MS = 5_000;
+const MAX_PREVIEW_REDIRECTS = 3;
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[character]!);
+}
+
+function decodeHtmlEntities(value: string): string {
+  return value.replace(/&(#(?:x[\da-f]+|\d+)|amp|quot|apos|lt|gt|nbsp);/gi, (entity, name: string) => {
+    const lower = name.toLowerCase();
+    if (lower === 'amp') return '&';
+    if (lower === 'quot') return '"';
+    if (lower === 'apos') return "'";
+    if (lower === 'lt') return '<';
+    if (lower === 'gt') return '>';
+    if (lower === 'nbsp') return '\u00a0';
+    const codePoint = lower.startsWith('#x')
+      ? Number.parseInt(lower.slice(2), 16)
+      : Number.parseInt(lower.slice(1), 10);
+    try { return Number.isFinite(codePoint) ? String.fromCodePoint(codePoint) : entity; }
+    catch { return entity; }
+  });
+}
+
+function isAllowedPreviewUrl(url: URL): boolean {
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return false;
+  if (url.port && url.port !== '80' && url.port !== '443') return false;
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!hostname || hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsWith('.local') || hostname.endsWith('.internal') || hostname.endsWith('.onion')) return false;
+  // IP literals are unnecessary for link previews and can point at private or link-local services.
+  if (hostname.includes(':') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)) return false;
+  return true;
+}
+
+async function readLimitedHtml(response: Response): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let html = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_PREVIEW_HTML_BYTES) {
+        await reader.cancel();
+        throw new Error('Preview HTML exceeds size limit');
+      }
+      html += decoder.decode(value, { stream: true });
+    }
+    return html + decoder.decode();
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function extractPreview(html: string, pageUrl: URL): LinkPreview {
+  const metadata = new Map<string, string>();
+  for (const tag of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const attributes: Record<string, string> = {};
+    for (const attribute of tag[0].matchAll(/([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
+      attributes[attribute[1].toLowerCase()] = decodeHtmlEntities(attribute[2] ?? attribute[3] ?? attribute[4] ?? '');
+    }
+    const key = (attributes.property || attributes.name || '').toLowerCase();
+    if (key && attributes.content) metadata.set(key, attributes.content.trim());
+  }
+
+  const titleTag = html.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i)?.[1];
+  const title = metadata.get('og:title') || metadata.get('twitter:title') || (titleTag ? decodeHtmlEntities(titleTag.replace(/<[^>]*>/g, '').trim()) : '') || pageUrl.hostname;
+  const description = metadata.get('og:description') || metadata.get('twitter:description') || metadata.get('description') || '';
+  const imageValue = metadata.get('og:image') || metadata.get('og:image:url') || metadata.get('twitter:image') || '';
+  let image = '';
+  if (imageValue) {
+    try {
+      const imageUrl = new URL(imageValue, pageUrl);
+      if (['http:', 'https:'].includes(imageUrl.protocol) && !imageUrl.username && !imageUrl.password) image = imageUrl.href;
+    } catch { /* Ignore malformed image URLs. */ }
+  }
+  return { url: pageUrl.href, title: title.slice(0, 300), description: description.slice(0, 1_000), image };
+}
+
+async function fetchLinkPreview(input: string): Promise<LinkPreview> {
+  let target: URL;
+  try { target = new URL(input); }
+  catch { throw new Error('Invalid URL'); }
+  if (!isAllowedPreviewUrl(target)) throw new Error('URL is not allowed');
+
+  const signal = AbortSignal.timeout(PREVIEW_TIMEOUT_MS);
+  for (let redirects = 0; redirects <= MAX_PREVIEW_REDIRECTS; redirects++) {
+    const response = await fetch(target, {
+      method: 'GET',
+      redirect: 'manual',
+      signal,
+      headers: { accept: 'text/html,application/xhtml+xml;q=0.9' },
+    });
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get('location');
+      await response.body?.cancel();
+      if (!location || redirects === MAX_PREVIEW_REDIRECTS) throw new Error('Too many redirects');
+      try { target = new URL(location, target); }
+      catch { throw new Error('Invalid redirect URL'); }
+      if (!isAllowedPreviewUrl(target)) throw new Error('Redirect URL is not allowed');
+      continue;
+    }
+    if (!response.ok) throw new Error('Preview site returned an error');
+    const contentType = response.headers.get('content-type')?.toLowerCase() || '';
+    if (!contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) {
+      await response.body?.cancel();
+      throw new Error('Preview URL is not an HTML page');
+    }
+    const html = await readLimitedHtml(response);
+    return extractPreview(html, target);
+  }
+  throw new Error('Too many redirects');
 }
 
 function page(title: string, isAdmin = false): string {
@@ -38,14 +152,14 @@ function page(title: string, isAdmin = false): string {
     input,textarea,button{font:inherit;padding:9px 11px;border:1px solid #8888;border-radius:8px}button{cursor:pointer}button:disabled{cursor:wait;opacity:.65}
     #timeline{display:flex;flex-direction:column;gap:14px}.post{border:1px solid #8885;border-radius:10px;padding:14px;overflow-wrap:anywhere}
     .post time{font-size:.85rem;opacity:.7}.post-body{white-space:pre-wrap;margin:8px 0}.links{display:flex;flex-direction:column;gap:8px;margin-top:10px}
-    .link-card{display:flex;flex-direction:column;gap:2px;border:1px solid #8885;border-radius:8px;padding:10px;text-decoration:none;min-height:60px;overflow:hidden}.link-card:hover{background:#8881}
-    .link-card-title{font-weight:700;display:block}.link-card-url{display:block;font-size:.88rem;opacity:.75;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .post-actions{display:flex;gap:8px;justify-content:flex-end}.post-actions button{font-size:.9rem}.empty{opacity:.7;text-align:center;padding:32px}
+    .link-card{display:flex;gap:12px;align-items:center;border:1px solid #8885;border-radius:8px;padding:10px;text-decoration:none;min-height:60px;overflow:hidden}.link-card:hover{background:#8881}
+    .link-card-content{display:flex;flex:1;min-width:0;flex-direction:column;gap:2px}.link-card-title{font-weight:700;display:block}.link-card-description{font-size:.9rem;opacity:.85;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}.link-card-url{display:block;font-size:.82rem;opacity:.65;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .link-card-image{width:96px;height:72px;object-fit:cover;border-radius:5px;flex:none}.post-actions{display:flex;gap:8px;justify-content:flex-end}.post-actions button{font-size:.9rem}.empty{opacity:.7;text-align:center;padding:32px}
     #post-form{position:sticky;bottom:0;background:Canvas;padding:14px 0 0;margin-top:20px;border-top:1px solid #8885}
     textarea{display:block;width:100%;min-height:110px;resize:vertical;margin:8px 0}.form-actions{display:flex;justify-content:space-between;align-items:center}
     .post-edit-form{margin:14px 0}.post-edit-form label{display:block;font-weight:600}.post-edit-form textarea{min-height:320px;line-height:1.6}
     .post-edit-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.post-edit-status{margin-right:auto;opacity:.8}
-    @media(max-width:480px){.post-edit-form textarea{min-height:240px}}
+    @media(max-width:480px){.post-edit-form textarea{min-height:240px}.link-card-image{width:72px;height:60px}}
     @media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
   </style>
 </head>
@@ -59,8 +173,39 @@ function page(title: string, isAdmin = false): string {
       const isAdmin = document.body.dataset.admin === 'true';
       const timeline = document.querySelector('#timeline');
       const search = document.querySelector('#search');
+      const previewCache = new Map();
       const escape = (value) => value.replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
       const urlsIn = (body) => [...new Set(body.match(/https?:\\/\\/[^\\s<>"']+/g) || [])];
+      const loadLinkPreview = (card) => {
+        const url = card.dataset.previewUrl;
+        if (!url) return;
+        if (!previewCache.has(url)) {
+          previewCache.set(url, fetch('/api/link-preview?url=' + encodeURIComponent(url))
+            .then((response) => response.ok ? response.json() : null)
+            .catch(() => null));
+        }
+        previewCache.get(url).then((preview) => {
+          if (!preview || !card.isConnected) return;
+          const titleElement = card.querySelector('.link-card-title');
+          const descriptionElement = card.querySelector('.link-card-description');
+          if (preview.title && titleElement) titleElement.textContent = preview.title;
+          if (preview.description && descriptionElement) {
+            descriptionElement.textContent = preview.description;
+            descriptionElement.hidden = false;
+          }
+          if (preview.image) {
+            try {
+              const imageUrl = new URL(preview.image);
+              if (!['http:', 'https:'].includes(imageUrl.protocol)) return;
+              const image = document.createElement('img');
+              image.className = 'link-card-image'; image.alt = ''; image.loading = 'lazy'; image.referrerPolicy = 'no-referrer';
+              image.src = imageUrl.href;
+              image.addEventListener('error', () => image.remove(), { once: true });
+              card.prepend(image);
+            } catch { /* Ignore malformed image URLs. */ }
+          }
+        });
+      };
       const renderPost = (post) => {
         const urls = urlsIn(post.body);
         const visibleBody = post.body.replace(/https?:\\/\\/[^\\s<>"']+/g, '').replace(/[ \\t]+\\n/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
@@ -69,7 +214,7 @@ function page(title: string, isAdmin = false): string {
           let parsed;
           try { parsed = new URL(url); if (!['http:', 'https:'].includes(parsed.protocol)) return ''; }
           catch { return ''; }
-          return '<a class="link-card" href="' + escape(url) + '" target="_blank" rel="noopener noreferrer"><span class="link-card-title">' + escape(parsed.hostname) + '</span><span class="link-card-url">' + escape(url) + '</span></a>';
+          return '<a class="link-card" data-preview-url="' + escape(url) + '" href="' + escape(url) + '" target="_blank" rel="noopener noreferrer"><span class="link-card-content"><span class="link-card-title">' + escape(parsed.hostname) + '</span><span class="link-card-description" hidden></span><span class="link-card-url">' + escape(url) + '</span></span></a>';
         }).join('');
         const date = new Date(post.created_at);
         const actions = isAdmin ? '<div class="post-actions"><button data-edit="' + escape(post.id) + '">編集</button><button data-delete="' + escape(post.id) + '">削除</button></div>' : '';
@@ -81,6 +226,7 @@ function page(title: string, isAdmin = false): string {
         if (!response.ok) { timeline.innerHTML = '<p class="empty">投稿を読み込めませんでした。</p>'; return; }
         const posts = await response.json();
         timeline.innerHTML = posts.length ? posts.map(renderPost).join('') : '<p class="empty">投稿はありません。</p>';
+        timeline.querySelectorAll('.link-card').forEach(loadLinkPreview);
         if (!query && scrollToLatest) window.scrollTo(0, document.body.scrollHeight);
       }
       let timer;
@@ -189,6 +335,17 @@ app.get('/api/posts', async (c) => {
     result.results.reverse();
   }
   return c.json(result.results);
+});
+
+app.get('/api/link-preview', async (c) => {
+  const input = c.req.query('url');
+  if (!input || input.length > 2_048) return c.json({ error: 'A valid URL is required' }, 400);
+  try {
+    const preview = await fetchLinkPreview(input);
+    return c.json(preview, 200, { 'Cache-Control': 'public, max-age=3600' });
+  } catch {
+    return c.json({ error: 'Could not load link preview' }, 502, { 'Cache-Control': 'no-store' });
+  }
 });
 
 app.post('/admin/api/posts', requireAccess, async (c) => {
