@@ -1,8 +1,10 @@
 # my-books
 
+[![License: MIT](https://img.shields.io/github/license/kuroneko52/my-books)](https://github.com/kuroneko52/my-books/blob/main/LICENSE)
+
 公開可能で、自分で運用できる、単一チャンネル形式の個人図書記録アプリケーションです。
 
-`my-books` はアプリケーション本体のリポジトリです。各デプロイ先はそれぞれ独立した図書記録です（例：`kuroneko-books`、`alice-books`）。訪問者はタイムラインを閲覧できますが、投稿・編集・削除はCloudflare Accessで認証された所有者だけが行えます。
+`my-books` はアプリケーション本体のリポジトリです。各デプロイ先はそれぞれ独立した図書記録です（例：`kuroneko-books`、`alice-books`）。訪問者は公開タイムラインを閲覧・検索でき、自分だけが管理ページから投稿・編集・削除できます。
 
 ## 使用技術
 
@@ -11,7 +13,7 @@
 - 投稿の保存：Cloudflare D1
 - `/admin`および全ての書き込みエンドポイントの保護：Cloudflare Access
 
-自由形式の投稿本文とUTCタイムスタンプを保存します。公開タイムラインは古い投稿から新しい投稿へ並び、日本語表示と`Asia/Tokyo`で時刻を表示します。また、投稿本文全体から部分一致検索できます。投稿内のURLは安全なクリック可能なリンクカードとして表示します。Open Graphなどによる詳細なプレビュー機能は、現時点では実装していません。
+自由形式の投稿本文とUTCタイムスタンプを保存します。公開タイムラインは古い投稿から新しい投稿へ並び、日本語表示と`Asia/Tokyo`で時刻を表示します。
 
 ## 必要なもの
 
@@ -19,7 +21,7 @@
 - Workers、D1、Cloudflare Accessを利用できるCloudflareアカウント
 - 自分のアカウントで作成したD1データベース
 
-Node.jsのメジャーバージョンは`.nvmrc`と`package.json`で固定しています。24.x系のうちセキュリティ修正が適用された最新リリースを使用し、サポート終了したNode.jsは使用しないでください。
+Node.jsのメジャーバージョンは`.nvmrc`と`package-lock.json`で固定しています。24.x系のうちセキュリティ修正が適用された最新リリースを使用し、サポート中であることを確認してください。
 
 ## 自分の環境へデプロイする
 
@@ -34,7 +36,7 @@ Node.jsのメジャーバージョンは`.nvmrc`と`package.json`で固定して
    npm install
    ```
 
-   `node --version`がサポート中の24.xリリースを示すことを確認してください。nvm以外のバージョン管理ツールを使う場合は、セキュリティ修正が適用された最新のNode.js 24.xを選択してください。
+   `node --version`がサポート中の24.xリリースを示すことを確認してください。nvm以外のバージョン管理ツールを使う場合は、サポート中のバージョンを明示的に選択してください。
 
    依存関係を変更せず、`package-lock.json`に記録されたバージョンでクリーンインストールする場合は、代わりに`npm ci`を実行できます。
 
@@ -42,9 +44,9 @@ Node.jsのメジャーバージョンは`.nvmrc`と`package.json`で固定して
    npm ci
    ```
 
-   `npm install`は依存関係を確認してインストールし、必要に応じて`package-lock.json`を更新します。依存関係を追加・更新する開発作業では`npm install`を使います。新しく環境を用意したときや、CIでlockfileどおりを再現する場合は`npm ci`を使います。
+   `npm install`は依存関係を確認してインストールし、必要に応じて`package-lock.json`を更新します。依存関係を追加・更新する開発作業では`npm install`を使用できます。
 
-2. `wrangler.jsonc`を編集します。`REPLACE_WITH_YOUR_D1_DATABASE_ID`を、Cloudflareアカウントで確認したデータベースIDへ置き換えてください。`database_name`は、アプリケーションで使用するデータベース名を指定します。
+2. `wrangler.jsonc`を編集します。`REPLACE_WITH_YOUR_D1_DATABASE_ID`を、Cloudflareアカウントで確認したデータベースIDへ置き換えてください。`database_name`は、D1データベースを作成したときの名前と一致させてください。
 
 3. リモートのD1データベースへスキーマを適用します。
 
@@ -79,7 +81,7 @@ Node.jsのメジャーバージョンは`.nvmrc`と`package.json`で固定して
    npx wrangler secret put CF_ACCESS_AUD
    ```
 
-   プロンプトに表示された入力要求へ、AccessチームドメインとApplicationのAUDタグを入力してください。Worker自体もAccess JWTを検証するため、ホスト名とAUDの両方を設定してください。
+   プロンプトに表示された入力要求へ、AccessチームドメインとApplicationのAUDタグを入力してください。Worker自体もAccess JWTを検証するため、ホスト名の組み合わせを正確に設定してください。
 
 7. `/`へアクセスしてタイムラインを閲覧・検索します。Cloudflare Accessの設定後、`/admin`へアクセスすると投稿・編集・削除ができます。
 
@@ -96,7 +98,7 @@ npm run dev
 
 ## データの持ち出し
 
-リポジトリに個人の投稿や認証情報は含めません。投稿は各運用者自身のD1データベースに保存されます。本番運用に備えるため、データを別のバックアップ先へ定期的にエクスポートしてください。
+リポジトリに個人の投稿や認証情報は含めません。投稿は各運用者自身のD1データベースに保存されます。本番運用に備えるため、データを別の環境へ移行できるよう定期的にバックアップしてください。
 
 ## 現在の制限
 
