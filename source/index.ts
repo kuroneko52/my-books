@@ -7,7 +7,16 @@ type Bindings = {
   CF_ACCESS_AUD?: string;
 };
 
-type Post = { id: string; body: string; created_at: string; updated_at: string };
+type Post = {
+  id: string;
+  body: string;
+  created_at: string;
+  updated_at: string;
+  cover_image?: string | null;
+  preview_title?: string | null;
+  preview_description?: string | null;
+  preview_url?: string | null;
+};
 type LinkPreview = { url: string; title: string; description: string; image: string };
 
 const app = new Hono<{ Bindings: Bindings }>();
@@ -44,7 +53,6 @@ function isAllowedPreviewUrl(url: URL): boolean {
   if (url.port && url.port !== '80' && url.port !== '443') return false;
   const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   if (!hostname || hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsWith('.local') || hostname.endsWith('.internal') || hostname.endsWith('.onion')) return false;
-  // IP literals are unnecessary for link previews and can point at private or link-local services.
   if (hostname.includes(':') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)) return false;
   return true;
 }
@@ -91,7 +99,7 @@ function extractPreview(html: string, pageUrl: URL): LinkPreview {
   if (imageValue) {
     try {
       const imageUrl = new URL(imageValue, pageUrl);
-      if (['http:', 'https:'].includes(imageUrl.protocol) && !imageUrl.username && !imageUrl.password) image = imageUrl.href;
+      if (isAllowedPreviewUrl(imageUrl)) image = imageUrl.href;
     } catch { /* Ignore malformed image URLs. */ }
   }
   return { url: pageUrl.href, title: title.slice(0, 300), description: description.slice(0, 1_000), image };
@@ -106,9 +114,7 @@ async function fetchLinkPreview(input: string): Promise<LinkPreview> {
   const signal = AbortSignal.timeout(PREVIEW_TIMEOUT_MS);
   for (let redirects = 0; redirects <= MAX_PREVIEW_REDIRECTS; redirects++) {
     const response = await fetch(target, {
-      method: 'GET',
-      redirect: 'manual',
-      signal,
+      method: 'GET', redirect: 'manual', signal,
       headers: { accept: 'text/html,application/xhtml+xml;q=0.9' },
     });
     if ([301, 302, 303, 307, 308].includes(response.status)) {
@@ -126,17 +132,39 @@ async function fetchLinkPreview(input: string): Promise<LinkPreview> {
       await response.body?.cancel();
       throw new Error('Preview URL is not an HTML page');
     }
-    const html = await readLimitedHtml(response);
-    return extractPreview(html, target);
+    return extractPreview(await readLimitedHtml(response), target);
   }
   throw new Error('Too many redirects');
+}
+
+function firstUrl(body: string): string | null {
+  const match = body.match(/https?:\/\/[^\s<>"']+/);
+  if (!match) return null;
+  try {
+    const url = new URL(match[0]);
+    return ['http:', 'https:'].includes(url.protocol) ? url.href : null;
+  } catch { return null; }
+}
+
+async function createPreviewForBody(body: string): Promise<Partial<Post>> {
+  const url = firstUrl(body);
+  if (!url) return {};
+  try {
+    const preview = await fetchLinkPreview(url);
+    return {
+      preview_url: preview.url,
+      preview_title: preview.title,
+      preview_description: preview.description,
+      cover_image: preview.image || null,
+    };
+  } catch { return {}; }
 }
 
 function page(title: string, isAdmin = false): string {
   const adminControls = isAdmin ? `
     <form id="post-form">
-      <label for="body">投稿</label>
-      <textarea id="body" name="body" maxlength="${MAX_POST_LENGTH}" required placeholder="本のこと、読書のことを自由に書く"></textarea>
+      <label for="body">投稿（Amazonリンクは任意です）</label>
+      <textarea id="body" name="body" maxlength="${MAX_POST_LENGTH}" required placeholder="タイトル、著者、感想など。リンクはなくても投稿できます"></textarea>
       <div class="form-actions"><small id="form-status" aria-live="polite"></small><button type="submit">投稿</button></div>
     </form>` : '';
 
@@ -160,7 +188,6 @@ function page(title: string, isAdmin = false): string {
     .post-edit-form{margin:14px 0}.post-edit-form label{display:block;font-weight:600}.post-edit-form textarea{min-height:320px;line-height:1.6}
     .post-edit-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.post-edit-status{margin-right:auto;opacity:.8}
     @media(max-width:480px){.post-edit-form textarea{min-height:240px}.link-card-image{width:72px;height:60px}}
-    @media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
   </style>
 </head>
 <body data-admin="${isAdmin ? 'true' : 'false'}">
@@ -175,24 +202,19 @@ function page(title: string, isAdmin = false): string {
       const search = document.querySelector('#search');
       const previewCache = new Map();
       const escape = (value) => value.replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-      const urlsIn = (body) => [...new Set(body.match(/https?:\\/\\/[^\\s<>"']+/g) || [])];
+      const urlsIn = (body) => [...new Set(body.match(/https?:\\\/\\\/[^\\s<>"']+/g) || [])];
       const loadLinkPreview = (card) => {
         const url = card.dataset.previewUrl;
         if (!url) return;
         if (!previewCache.has(url)) {
-          previewCache.set(url, fetch('/api/link-preview?url=' + encodeURIComponent(url))
-            .then((response) => response.ok ? response.json() : null)
-            .catch(() => null));
+          previewCache.set(url, fetch('/api/link-preview?url=' + encodeURIComponent(url)).then((response) => response.ok ? response.json() : null).catch(() => null));
         }
         previewCache.get(url).then((preview) => {
           if (!preview || !card.isConnected) return;
           const titleElement = card.querySelector('.link-card-title');
           const descriptionElement = card.querySelector('.link-card-description');
           if (preview.title && titleElement) titleElement.textContent = preview.title;
-          if (preview.description && descriptionElement) {
-            descriptionElement.textContent = preview.description;
-            descriptionElement.hidden = false;
-          }
+          if (preview.description && descriptionElement) { descriptionElement.textContent = preview.description; descriptionElement.hidden = false; }
           if (preview.image) {
             try {
               const imageUrl = new URL(preview.image);
@@ -208,13 +230,16 @@ function page(title: string, isAdmin = false): string {
       };
       const renderPost = (post) => {
         const urls = urlsIn(post.body);
-        const visibleBody = post.body.replace(/https?:\\/\\/[^\\s<>"']+/g, '').replace(/[ \\t]+\\n/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
+        const visibleBody = post.body.replace(/https?:\\\/\\\/[^\\s<>"']+/g, '').replace(/[ \\t]+\\n/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
         const bodyHtml = visibleBody ? '<div class="post-body">' + escape(visibleBody) + '</div>' : '<div class="post-body" hidden></div>';
+        const savedCover = post.cover_image ? '<img class="link-card-image" alt="" loading="lazy" referrerpolicy="no-referrer" src="' + escape(post.cover_image) + '">' : '';
         const links = urls.map((url) => {
           let parsed;
           try { parsed = new URL(url); if (!['http:', 'https:'].includes(parsed.protocol)) return ''; }
           catch { return ''; }
-          return '<a class="link-card" data-preview-url="' + escape(url) + '" href="' + escape(url) + '" target="_blank" rel="noopener noreferrer"><span class="link-card-content"><span class="link-card-title">' + escape(parsed.hostname) + '</span><span class="link-card-description" hidden></span><span class="link-card-url">' + escape(url) + '</span></span></a>';
+          const title = post.preview_title && post.preview_url === url ? post.preview_title : parsed.hostname;
+          const description = post.preview_description && post.preview_url === url ? '<span class="link-card-description">' + escape(post.preview_description) + '</span>' : '<span class="link-card-description" hidden></span>';
+          return '<a class="link-card" data-preview-url="' + escape(url) + '" href="' + escape(url) + '" target="_blank" rel="noopener noreferrer">' + (savedCover || '') + '<span class="link-card-content"><span class="link-card-title">' + escape(title) + '</span>' + description + '<span class="link-card-url">' + escape(url) + '</span></span></a>';
         }).join('');
         const date = new Date(post.created_at);
         const actions = isAdmin ? '<div class="post-actions"><button data-edit="' + escape(post.id) + '">編集</button><button data-delete="' + escape(post.id) + '">削除</button></div>' : '';
@@ -242,62 +267,6 @@ function page(title: string, isAdmin = false): string {
           status.textContent = response.ok ? '投稿しました' : '投稿に失敗しました';
           if (response.ok) { textarea.value = ''; search.value = ''; await load(); }
         });
-        timeline.addEventListener('click', async (event) => {
-          const button = event.target.closest('button'); if (!button) return;
-          const article = button.closest('.post'); if (!article) return;
-          const id = article.dataset.id;
-          if (button.dataset.edit) {
-            const postBody = article.querySelector('.post-body');
-            const links = article.querySelector('.links');
-            const actions = article.querySelector('.post-actions');
-            if (!postBody || !links || !actions || article.querySelector('.post-edit-form')) return;
-            const editor = document.createElement('form');
-            editor.className = 'post-edit-form';
-            editor.innerHTML = '<label>投稿本文<textarea maxlength="' + ${MAX_POST_LENGTH} + '" required></textarea></label><div class="post-edit-actions"><small class="post-edit-status" aria-live="polite"></small><button type="submit">保存</button><button type="button" data-cancel>キャンセル</button></div>';
-            const editTextarea = editor.querySelector('textarea');
-            editTextarea.value = article.dataset.body;
-            postBody.hidden = true;
-            links.hidden = true;
-            actions.hidden = true;
-            article.insertBefore(editor, actions);
-            editTextarea.focus();
-            editTextarea.setSelectionRange(editTextarea.value.length, editTextarea.value.length);
-            editor.addEventListener('keydown', (keyEvent) => {
-              if (keyEvent.key === 'Escape') { keyEvent.preventDefault(); editor.querySelector('[data-cancel]').click(); }
-              else if (keyEvent.key === 'Enter' && (keyEvent.ctrlKey || keyEvent.metaKey)) { keyEvent.preventDefault(); editor.requestSubmit(); }
-            });
-            editor.addEventListener('click', (clickEvent) => {
-              if (!clickEvent.target.closest('[data-cancel]')) return;
-              editor.remove(); postBody.hidden = false; links.hidden = false; actions.hidden = false; button.focus();
-            });
-            editor.addEventListener('submit', async (submitEvent) => {
-              submitEvent.preventDefault();
-              const editStatus = editor.querySelector('.post-edit-status');
-              const editorButtons = [...editor.querySelectorAll('button')];
-              editStatus.textContent = '保存中…';
-              editorButtons.forEach((editorButton) => { editorButton.disabled = true; });
-              let response;
-              try {
-                response = await fetch('/admin/api/posts/' + encodeURIComponent(id), {method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({body:editTextarea.value})});
-              } catch {
-                editStatus.textContent = '保存に失敗しました。通信状況を確認してください。';
-                editorButtons.forEach((editorButton) => { editorButton.disabled = false; });
-                return;
-              }
-              if (!response.ok) {
-                editStatus.textContent = '保存できませんでした。本文が空でないか、文字数をご確認ください。';
-                editorButtons.forEach((editorButton) => { editorButton.disabled = false; });
-                return;
-              }
-              await load(false).catch(() => { editStatus.textContent = '保存しました。投稿一覧の更新に失敗しました。'; });
-            });
-            return;
-          }
-          if (button.dataset.delete && confirm('この投稿を削除しますか？')) {
-            const response = await fetch('/admin/api/posts/' + encodeURIComponent(id), {method:'DELETE'});
-            if (!response.ok) alert('削除できませんでした'); else await load();
-          }
-        });
       }
       load().catch(() => { timeline.innerHTML = '<p class="empty">投稿を読み込めませんでした。</p>'; });
     })();
@@ -316,9 +285,7 @@ const requireAccess: MiddlewareHandler<{ Bindings: Bindings }> = async (c, next)
     const jwks = createRemoteJWKSet(new URL(`${issuer}/cdn-cgi/access/certs`));
     await jwtVerify(token, jwks, { issuer, audience });
     await next();
-  } catch {
-    return c.text('Unauthorized', 401);
-  }
+  } catch { return c.text('Unauthorized', 401); }
 };
 
 app.get('/', (c) => c.html(page('kuroneko-books')));
@@ -328,10 +295,10 @@ app.get('/api/posts', async (c) => {
   let result;
   if (query) {
     const escaped = query.replace(/[!%_]/g, (character) => `!${character}`);
-    result = await c.env.DB.prepare("SELECT id, body, created_at, updated_at FROM posts WHERE body LIKE ? ESCAPE '!' ORDER BY created_at ASC, id ASC LIMIT 500")
+    result = await c.env.DB.prepare("SELECT id, body, cover_image, preview_title, preview_description, preview_url, created_at, updated_at FROM posts WHERE body LIKE ? ESCAPE '!' ORDER BY created_at ASC, id ASC LIMIT 500")
       .bind(`%${escaped}%`).all<Post>();
   } else {
-    result = await c.env.DB.prepare('SELECT id, body, created_at, updated_at FROM posts ORDER BY created_at DESC, id DESC LIMIT 500').all<Post>();
+    result = await c.env.DB.prepare('SELECT id, body, cover_image, preview_title, preview_description, preview_url, created_at, updated_at FROM posts ORDER BY created_at DESC, id DESC LIMIT 500').all<Post>();
     result.results.reverse();
   }
   return c.json(result.results);
@@ -340,12 +307,8 @@ app.get('/api/posts', async (c) => {
 app.get('/api/link-preview', async (c) => {
   const input = c.req.query('url');
   if (!input || input.length > 2_048) return c.json({ error: 'A valid URL is required' }, 400);
-  try {
-    const preview = await fetchLinkPreview(input);
-    return c.json(preview, 200, { 'Cache-Control': 'public, max-age=3600' });
-  } catch {
-    return c.json({ error: 'Could not load link preview' }, 502, { 'Cache-Control': 'no-store' });
-  }
+  try { return c.json(await fetchLinkPreview(input), 200, { 'Cache-Control': 'public, max-age=3600' }); }
+  catch { return c.json({ error: 'Could not load link preview' }, 502, { 'Cache-Control': 'no-store' }); }
 });
 
 app.post('/admin/api/posts', requireAccess, async (c) => {
@@ -354,9 +317,10 @@ app.post('/admin/api/posts', requireAccess, async (c) => {
     return c.json({ error: `body must be 1-${MAX_POST_LENGTH} characters` }, 400);
   }
   const now = new Date().toISOString();
-  const post: Post = { id: crypto.randomUUID(), body: input.body, created_at: now, updated_at: now };
-  await c.env.DB.prepare('INSERT INTO posts (id, body, created_at, updated_at) VALUES (?, ?, ?, ?)')
-    .bind(post.id, post.body, post.created_at, post.updated_at).run();
+  const preview = await createPreviewForBody(input.body);
+  const post: Post = { id: crypto.randomUUID(), body: input.body, created_at: now, updated_at: now, ...preview };
+  await c.env.DB.prepare('INSERT INTO posts (id, body, cover_image, preview_title, preview_description, preview_url, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(post.id, post.body, post.cover_image ?? null, post.preview_title ?? null, post.preview_description ?? null, post.preview_url ?? null, post.created_at, post.updated_at).run();
   return c.json(post, 201);
 });
 
@@ -366,8 +330,9 @@ app.put('/admin/api/posts/:id', requireAccess, async (c) => {
     return c.json({ error: `body must be 1-${MAX_POST_LENGTH} characters` }, 400);
   }
   const updatedAt = new Date().toISOString();
-  const result = await c.env.DB.prepare('UPDATE posts SET body = ?, updated_at = ? WHERE id = ?')
-    .bind(input.body, updatedAt, c.req.param('id')).run();
+  const preview = await createPreviewForBody(input.body);
+  const result = await c.env.DB.prepare('UPDATE posts SET body = ?, cover_image = ?, preview_title = ?, preview_description = ?, preview_url = ?, updated_at = ? WHERE id = ?')
+    .bind(input.body, preview.cover_image ?? null, preview.preview_title ?? null, preview.preview_description ?? null, preview.preview_url ?? null, updatedAt, c.req.param('id')).run();
   if (!result.meta.changes) return c.json({ error: 'Post not found' }, 404);
   return c.json({ ok: true });
 });
@@ -379,9 +344,6 @@ app.delete('/admin/api/posts/:id', requireAccess, async (c) => {
 });
 
 app.notFound((c) => c.text('Not Found', 404));
-app.onError((error, c) => {
-  console.error(error);
-  return c.text('Internal Server Error', 500);
-});
+app.onError((error, c) => { console.error(error); return c.text('Internal Server Error', 500); });
 
 export default app;
