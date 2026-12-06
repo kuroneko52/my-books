@@ -163,7 +163,7 @@ async function createPreviewForBody(body: string): Promise<Partial<Post>> {
 function page(title: string, isAdmin = false): string {
   const adminControls = isAdmin ? `
     <form id="post-form">
-      <label for="body">投稿（Amazonリンクは任意です）</label>
+      <label for="body">投稿</label>
       <textarea id="body" name="body" maxlength="${MAX_POST_LENGTH}" required placeholder="タイトル、著者、感想など。リンクはなくても投稿できます"></textarea>
       <div class="form-actions"><small id="form-status" aria-live="polite"></small><button type="submit">投稿</button></div>
     </form>` : '';
