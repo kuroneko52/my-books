@@ -164,7 +164,7 @@ function page(title: string, isAdmin = false): string {
   const adminControls = isAdmin ? `
     <form id="post-form">
       <label for="body">投稿</label>
-      <textarea id="body" name="body" maxlength="${MAX_POST_LENGTH}" required placeholder="タイトル、著者、感想など。リンクはなくても投稿できます"></textarea>
+      <textarea id="body" name="body" maxlength="${MAX_POST_LENGTH}" required placeholder="なにを投稿したい？"></textarea>
       <div class="form-actions"><small id="form-status" aria-live="polite"></small><button type="submit">投稿</button></div>
     </form>` : '';
 
