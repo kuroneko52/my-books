@@ -52,7 +52,7 @@ function isAllowedPreviewUrl(url: URL): boolean {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return false;
   if (url.port && url.port !== '80' && url.port !== '443') return false;
   const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (!hostname || hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsWith('.local') || hostname.endsWith('.internal') || hostname.endsWith('.onion')) return false;
+  if (!hostname || hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsends('.local') || hostname.endsWith('.internal') || hostname.endsWith('.onion')) return false;
   if (hostname.includes(':') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)) return false;
   return true;
 }
@@ -184,7 +184,7 @@ function page(title: string, isAdmin = false): string {
     .link-card-content{display:flex;flex:1;min-width:0;flex-direction:column;gap:2px}.link-card-title{font-weight:700;display:block}.link-card-description{font-size:.9rem;opacity:.85;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}.link-card-url{display:block;font-size:.82rem;opacity:.65;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .link-card-image{width:96px;height:72px;object-fit:cover;border-radius:5px;flex:none}.post-actions{display:flex;gap:8px;justify-content:flex-end}.post-actions button{font-size:.9rem}.empty{opacity:.7;text-align:center;padding:32px}
     #post-form{position:sticky;bottom:0;background:Canvas;padding:14px 0 0;margin-top:20px;border-top:1px solid #8885}
-    textarea{display:block;width:100%;min-height:110px;resize:vertical;margin:8px 0}.form-actions{display:flex;justify-content:space-between;align-items:center}
+    textarea{display:block;width:100%;height:15lh;min-height:15lh;resize:vertical;margin:8px 0}.form-actions{display:flex;justify-content:space-between;align-items:center}
     .post-edit-form{margin:14px 0}.post-edit-form label{display:block;font-weight:600}.post-edit-form textarea{min-height:320px;line-height:1.6}
     .post-edit-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.post-edit-status{margin-right:auto;opacity:.8}
     @media(max-width:480px){.post-edit-form textarea{min-height:240px}.link-card-image{width:72px;height:60px}}
