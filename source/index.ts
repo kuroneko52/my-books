@@ -52,7 +52,7 @@ function isAllowedPreviewUrl(url: URL): boolean {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return false;
   if (url.port && url.port !== '80' && url.port !== '443') return false;
   const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (!hostname || hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsends('.local') || hostname.endsWith('.internal') || hostname.endsWith('.onion')) return false;
+  if (!hostname || hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsWith('.local') || hostname.endsWith('.internal') || hostname.endsWith('.onion')) return false;
   if (hostname.includes(':') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)) return false;
   return true;
 }
@@ -242,7 +242,7 @@ function page(title: string, isAdmin = false): string {
           return '<a class="link-card" data-preview-url="' + escape(url) + '" href="' + escape(url) + '" target="_blank" rel="noopener noreferrer">' + (savedCover || '') + '<span class="link-card-content"><span class="link-card-title">' + escape(title) + '</span>' + description + '<span class="link-card-url">' + escape(url) + '</span></span></a>';
         }).join('');
         const date = new Date(post.created_at);
-        const actions = isAdmin ? '<div class="post-actions"><button data-edit="' + escape(post.id) + '">編集</button><button data-delete="' + escape(post.id) + '">削除</button></div>' : '';
+        const actions = isAdmin ? '<div class="post-actions"><button type="button" data-edit="' + escape(post.id) + '">編集</button><button type="button" data-delete="' + escape(post.id) + '">削除</button></div>' : '';
         return '<article class="post" data-id="' + escape(post.id) + '" data-body="' + escape(post.body) + '"><time datetime="' + escape(post.created_at) + '">' + escape(new Intl.DateTimeFormat('ja-JP',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Tokyo'}).format(date)) + '</time>' + bodyHtml + '<div class="links">' + links + '</div>' + actions + '</article>';
       };
       async function load(scrollToLatest = true) {
@@ -263,9 +263,74 @@ function page(title: string, isAdmin = false): string {
         const status = document.querySelector('#form-status');
         form.addEventListener('submit', async (event) => {
           event.preventDefault(); status.textContent = '投稿中…';
-          const response = await fetch('/admin/api/posts', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({body:textarea.value})});
-          status.textContent = response.ok ? '投稿しました' : '投稿に失敗しました';
-          if (response.ok) { textarea.value = ''; search.value = ''; await load(); }
+          try {
+            const response = await fetch('/admin/api/posts', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({body:textarea.value})});
+            status.textContent = response.ok ? '投稿しました' : '投稿に失敗しました';
+            if (response.ok) { textarea.value = ''; search.value = ''; await load(); }
+          } catch { status.textContent = '投稿に失敗しました。通信を確認してください。'; }
+        });
+
+        timeline.addEventListener('click', async (event) => {
+          const button = event.target.closest('button');
+          if (!button) return;
+          const article = button.closest('.post');
+          if (!article) return;
+
+          if (button.matches('[data-edit]')) {
+            if (article.querySelector('.post-edit-form')) return;
+            const actions = article.querySelector('.post-actions');
+            if (actions) actions.hidden = true;
+            const editForm = document.createElement('form');
+            editForm.className = 'post-edit-form';
+            editForm.innerHTML = '<label>投稿を編集<textarea name="body" maxlength="' + ${MAX_POST_LENGTH} + '" required></textarea></label><div class="post-edit-actions"><small class="post-edit-status" aria-live="polite"></small><button type="submit">保存</button><button type="button" data-cancel-edit>キャンセル</button></div>';
+            editForm.querySelector('textarea').value = article.dataset.body;
+            article.append(editForm);
+            editForm.querySelector('textarea').focus();
+            return;
+          }
+
+          if (button.matches('[data-cancel-edit]')) {
+            article.querySelector('.post-edit-form')?.remove();
+            const actions = article.querySelector('.post-actions');
+            if (actions) actions.hidden = false;
+            return;
+          }
+
+          if (button.matches('[data-delete]')) {
+            if (!window.confirm('この投稿を削除しますか？')) return;
+            button.disabled = true;
+            try {
+              const response = await fetch('/admin/api/posts/' + encodeURIComponent(article.dataset.id), {method:'DELETE'});
+              if (!response.ok) throw new Error('delete failed');
+              await load(false);
+            } catch {
+              button.disabled = false;
+              window.alert('投稿を削除できませんでした。通信またはアクセス権を確認してください。');
+            }
+          }
+        });
+
+        timeline.addEventListener('submit', async (event) => {
+          const editForm = event.target.closest('.post-edit-form');
+          if (!editForm) return;
+          event.preventDefault();
+          const article = editForm.closest('.post');
+          const saveButton = editForm.querySelector('button[type="submit"]');
+          const editStatus = editForm.querySelector('.post-edit-status');
+          saveButton.disabled = true;
+          editStatus.textContent = '保存中…';
+          try {
+            const response = await fetch('/admin/api/posts/' + encodeURIComponent(article.dataset.id), {
+              method: 'PUT',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ body: editForm.querySelector('textarea').value }),
+            });
+            if (!response.ok) throw new Error('update failed');
+            await load(false);
+          } catch {
+            saveButton.disabled = false;
+            editStatus.textContent = '保存に失敗しました。入力内容・通信・アクセス権を確認してください。';
+          }
         });
       }
       load().catch(() => { timeline.innerHTML = '<p class="empty">投稿を読み込めませんでした。</p>'; });
